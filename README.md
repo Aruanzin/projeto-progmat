@@ -8,9 +8,10 @@ organização de produtos de supermercado em gôndolas.
 Cada família de produtos tem uma largura média. O objetivo é colocar todas as
 famílias no menor número possível de gôndolas, respeitando:
 
-- cada gôndola tem capacidade de `400 cm` (`4` prateleiras de `100 cm`);
+- cada gôndola tem `4` prateleiras, cada uma com capacidade de `120 cm`;
 - cada família ocupa `largura média x número de frentes`;
 - alimentos e produtos de limpeza não podem compartilhar uma gôndola;
+- higiene pessoal pode compartilhar gôndola com alimentos ou produtos de limpeza;
 - cada item deve ser alocado em exatamente uma gôndola.
 
 O modelo é um problema de programação inteira mista (MILP), resolvido no projeto
@@ -21,9 +22,10 @@ com CBC/PuLP e, no comparativo, com Gurobi e SCIP.
 | Arquivo | Função |
 |---|---|
 | `Product Information.csv` | Dados originais das famílias de produtos. |
-| `data.py` | Lê o CSV, classifica as famílias em `Alimento`, `Limpeza` ou `Outros`, converte polegadas para centímetros e filtra os dados usados. |
-| `solver.py` | Executa uma instância com PuLP e o solver CBC, imprimindo a alocação ótima. |
-| `solvers_comparativo.py` | Gera instâncias, calcula limites com FFD e compara Gurobi com SCIP. |
+| `data.py` | Lê o CSV, classifica as famílias em `Alimento`, `Limpeza`, `Higiene Pessoal` ou `Outros`, converte polegadas para centímetros e filtra os dados usados. |
+| `heuristica.py` | Implementa FFD por ordem decrescente de largura, respeitando capacidade por prateleira e compatibilidade entre categorias. |
+| `solver.py` | Executa uma instância com PuLP e CBC, imprimindo a alocação e informando se ela é ótima ou apenas factível. |
+| `solvers_comparativo.py` | Gera instâncias, registra o FFD e compara seus resultados com Gurobi e SCIP. |
 | `instancias/` | Instâncias CSV geradas pelo comparativo. |
 | `requirements.txt` | Dependências Python do projeto. |
 
@@ -48,11 +50,12 @@ largura_cm = largura_em_polegadas x 2,54
 
 ### 2. Modelo matemático
 
-Para cada item `i` e gôndola candidata `j`:
+Para cada item `i`, gôndola candidata `j` e prateleira `p`:
 
-- `x[i,j] = 1` se o item `i` for colocado na gôndola `j`;
+- `x[i,j,p] = 1` se o item `i` for colocado na prateleira `p` da gôndola `j`;
 - `y[j] = 1` se a gôndola `j` for utilizada;
-- `t[j] = 1` se a gôndola `j` for de alimentos; `0` se for de limpeza.
+- `t[j] = 1` se a gôndola `j` aceitar alimentos; `0` se aceitar limpeza.
+  Higiene pessoal pode ser alocada nos dois tipos.
 
 O objetivo é:
 
@@ -63,10 +66,10 @@ minimizar  soma(y[j])
 As principais restrições implementadas são:
 
 ```text
-soma_j x[i,j] = 1                         cada item é alocado uma vez
-soma_i largura[i] x[i,j] <= 400 y[j]      capacidade da gôndola
-x[i,j] <= t[j]                             alimentos só em gôndolas de alimento
-x[i,j] <= 1 - t[j]                         limpeza só em gôndolas de limpeza
+soma_j,p x[i,j,p] = 1                         cada item é alocado uma vez
+soma_i largura[i] x[i,j,p] <= 120 y[j]        capacidade de cada prateleira
+soma_p x[i,j,p] <= t[j]                       alimentos só com alimentos
+soma_p x[i,j,p] <= 1 - t[j]                   limpeza só com limpeza
 y[j] >= y[j+1]                             quebra de simetria
 ```
 
@@ -91,7 +94,7 @@ O script mostra:
 - o número de itens filtrados;
 - a capacidade e os limites de gôndolas;
 - o status da solução;
-- o número mínimo de gôndolas;
+- o número de gôndolas na solução encontrada e se a otimalidade foi provada;
 - o tempo de processamento;
 - a composição e a ocupação de cada gôndola.
 
@@ -104,10 +107,10 @@ diretamente pelo interpretador do ambiente:
 
 ## Comparação entre Gurobi e SCIP
 
-O comparativo executa cinco instâncias:
+O comparativo executa três instâncias:
 
 ```text
-(20 itens, 3 frentes), (40, 3), (55, 3), (55, 5), (55, 8)
+(20 itens, 3 frentes), (40, 3), (65, 3)
 ```
 
 Execute-o na mesma pasta:
@@ -120,11 +123,12 @@ Esse script:
 
 1. seleciona subconjuntos estratificados dos dados;
 2. multiplica a largura pelo número de frentes;
-3. calcula um limite inferior pela soma das larguras;
+3. calcula um limite inferior por volume e pelas categorias incompatíveis;
 4. calcula um limite superior usando **First-Fit Decreasing (FFD)**;
 5. usa o limite superior como número de gôndolas candidatas;
-6. resolve cada instância com Gurobi e SCIP, com limite de 60 segundos;
-7. valida independentemente as alocações;
+6. registra a alocação FFD e resolve cada instância com Gurobi e SCIP, com
+   limite de 60 segundos;
+7. valida independentemente todas as alocações factíveis;
 8. salva `resultados_solvers.csv` e as instâncias em `instancias/`.
 
 ### Requisitos adicionais do comparativo
@@ -136,13 +140,14 @@ Esse script:
 - os dois pacotes são mais sensíveis à versão do Python e do sistema operacional
   do que PuLP.
 
-Uma licença restrita do Gurobi pode limitar o tamanho do modelo. O código evita
-executar Gurobi quando o número estimado de variáveis ou restrições ultrapassa
-`2000`, mas continua executando SCIP.
+O comparativo tenta executar Gurobi para cada instância. A execução depende de
+uma licença que cubra o tamanho do modelo; se o ambiente não disponibilizar
+uma licença válida, o script registra Gurobi como indisponível e continua com
+SCIP.
 
 ### Comparação com instâncias sintéticas maiores
 
-Para testar tamanhos acima das 55 famílias disponíveis nos dados reais sem
+Para testar tamanhos acima das 65 famílias disponíveis nos dados reais sem
 alterar a base ou os resultados antigos, use `experimentos_sinteticos.py`:
 
 ```powershell
@@ -156,30 +161,31 @@ As larguras são reamostradas com reposição dentro de cada categoria; por isso
 as instâncias são sintéticas e não devem ser apresentadas como observações
 reais. A semente padrão é fixa para permitir reproduzir os dados.
 
-Por padrão são comparados tamanhos de 55, 75 e 100 itens, com 3 e 8 frentes,
+Por padrão são comparados tamanhos de 65, 75 e 100 itens, com 3 frentes,
 três repetições por instância e limite de 60 segundos. Ambos os solvers usam
-uma thread; a ordem de execução alterna entre repetições. Para incluir também 5
-frentes ou testar uma amostra menor:
+uma thread; a ordem de execução alterna entre repetições. Para testar outros
+números de frentes, cada família ainda precisa caber individualmente em uma
+prateleira de 120 cm:
 
 ```powershell
-.\venv\Scripts\python.exe experimentos_sinteticos.py --frentes 3 5 8
+.\venv\Scripts\python.exe experimentos_sinteticos.py --frentes 2 3
 .\venv\Scripts\python.exe experimentos_sinteticos.py --tamanhos 56 --frentes 3 --repeticoes 1
 ```
 
 Esse fluxo é separado do comparativo antigo: não sobrescreve
 `Product Information.csv`, `solvers_comparativo.py` nem
 `resultados_solvers.csv`. Ele usa o mesmo modelo e os validadores existentes,
-sem aplicar o teto de 2.000 variáveis do comparativo antigo.
-O comparativo antigo não fixava o número de threads do SCIP; por isso, os
-tempos históricos nele registrados não devem ser tratados como uma comparação
-controlada de uma thread sem uma nova execução.
+e grava cada execução em uma pasta própria para não sobrescrever os resultados
+anteriores.
 
-## O que são FFD e BFD neste projeto?
+## Como funciona o FFD neste projeto?
 
-O First-Fit Decreasing também está implementado na função `ffd` de
-`solvers_comparativo.py`, para obter o limite superior (`UB (FFD)`) e
-dimensionar o modelo. A execução independente das heurísticas FFD e BFD está
-em `heuristica.py`, com validação da solução e medição de tempo.
+O FFD ordena as famílias pela largura decrescente e percorre as gôndolas e
+prateleiras na ordem em que foram abertas. A família entra na primeira
+prateleira com espaço e categoria compatível; caso não exista uma, abre-se uma
+gôndola nova. Higiene pessoal é compatível com qualquer uma das categorias,
+mas uma mesma gôndola nunca recebe simultaneamente alimentos e produtos de
+limpeza. `heuristica.py` valida cada alocação antes de mostrá-la.
 
 ## Como interpretar o CSV de resultados
 
@@ -191,7 +197,8 @@ As colunas mais importantes de `resultados_solvers.csv` são:
 - `Gap (%)`: diferença percentual entre a solução inteira e o bound;
 - `Tempo (s)`: tempo gasto pelo solver;
 - `Nós`: nós explorados na árvore de branch-and-bound;
-- `LB`: limite inferior calculado pela soma das larguras;
+- `LB`: limite inferior baseado no volume total e na incompatibilidade entre
+  alimentos e produtos de limpeza;
 - `UB (FFD)`: quantidade de gôndolas obtida pelo FFD;
 - `Solução válida`: validação independente da alocação.
 
@@ -208,16 +215,18 @@ não conseguiu provar a otimalidade dentro dos 60 segundos.
 - `solver.py` usa `NUM_FRENTES = 3` e trabalha diretamente com o CSV original.
 - `solvers_comparativo.py` gera/reescreve as instâncias e o arquivo
   `resultados_solvers.csv`.
-- Não há suíte de testes automatizados no repositório; a validação das soluções
-  do comparativo é feita pela função `validar_solucao`.
+- Cada família precisa caber individualmente em uma prateleira de 120 cm;
+  instâncias com mais frentes que violem esse limite são inviáveis para este
+  modelo.
+- Os testes automatizados da heurística verificam capacidade por prateleira e
+  compatibilidade das categorias.
 
 ## Relação com o enunciado
 
-O projeto atende à parte de modelagem e à resolução por um solver livre (SCIP) e
-um solver comercial (Gurobi), além de possuir uma heurística FFD. Para cumprir
-integralmente a exigência de um método alternativo apresentado separadamente,
-seria recomendável incluir no relatório uma execução própria do FFD, com tempo,
-número de gôndolas e comparação com `LB` e com a solução dos solvers.
+O projeto inclui um modelo exato com CBC, além das implementações comparativas
+com SCIP e Gurobi, e apresenta o FFD como método heurístico independente. O
+relatório compara a solução factível com um limite inferior, sem confundir
+esse limite com o ótimo certificado.
 
 ## Gurobi com licença acadêmica USP
 
@@ -255,15 +264,13 @@ os comandos funcionam mesmo quando chamados de outra pasta:
 ```powershell
 .\venv\Scripts\python.exe solver.py
 .\venv\Scripts\python.exe solvers_comparativo.py
-.\venv\Scripts\python.exe heuristica.py --metodo ffd --frentes 3
-.\venv\Scripts\python.exe heuristica.py --metodo bfd --frentes 3
+.\venv\Scripts\python.exe heuristica.py --frentes 3
 ```
 
-O FFD ordena cada categoria pela maior largura e escolhe a primeira gôndola
-possível. O BFD também ordena decrescentemente, mas escolhe a gôndola cujo
-espaço residual ficará menor. Em ambos os casos a separação entre categorias é
-preservada. A função `validar` verifica cobertura, capacidade e compatibilidade
-antes de imprimir os resultados.
+O FFD ordena as famílias pela maior largura e escolhe a primeira prateleira
+possível dentro de uma gôndola compatível. A validação verifica que cada
+família aparece uma vez, que nenhuma prateleira excede 120 cm e que alimentos
+e produtos de limpeza não compartilham gôndola.
 
 ## Relatório em LaTeX
 

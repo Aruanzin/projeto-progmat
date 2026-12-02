@@ -13,11 +13,12 @@ import pandas as pd
 
 import solvers_comparativo as comparativo
 from data import df_filtrado
+from heuristica import CAPACIDADE_PRATELEIRA
 
 
 BASE_DIR = Path(__file__).resolve().parent
-TAMANHOS_PADRAO = (55, 75, 100)
-FRENTES_PADRAO = (3, 8)
+TAMANHOS_PADRAO = (65, 75, 100)
+FRENTES_PADRAO = (3,)
 SEMENTES_PADRAO = (42,)
 
 
@@ -41,7 +42,11 @@ def gerar_base_sintetica(n: int, semente: int) -> list[dict]:
     origem = comparativo.carregar_itens(df_filtrado)
     por_categoria = {
         categoria: [item for item in origem if item["categoria"] == categoria]
-        for categoria in (comparativo.CAT_ALIMENTO, comparativo.CAT_LIMPEZA)
+        for categoria in (
+            comparativo.CAT_ALIMENTO,
+            comparativo.CAT_LIMPEZA,
+            comparativo.CAT_HIGIENE,
+        )
     }
     quantidades = alocar_quantidades(
         n, {categoria: len(itens) for categoria, itens in por_categoria.items()}
@@ -85,9 +90,10 @@ def validar_argumentos(args: argparse.Namespace) -> None:
 def preparar_itens(base: list[dict], frentes: int) -> list[dict]:
     itens = [{**item, "largura": item["largura_un"] * frentes} for item in base]
     for item in itens:
-        if item["largura"] > comparativo.CAPACIDADE_GONDOLA:
+        if item["largura"] > CAPACIDADE_PRATELEIRA:
             raise ValueError(
-                f"Item sintético {item['id']} excede a capacidade com {frentes} frentes."
+                f"Item sintético {item['id']} excede uma prateleira "
+                f"com {frentes} frentes."
             )
     return itens
 
@@ -206,12 +212,30 @@ def executar(args: argparse.Namespace) -> None:
                     itens = preparar_itens(base, frentes)
                     lb, ub = comparativo.limites(itens)
                     m = ub
-                    n_vars, n_cons = comparativo.tamanho_modelo(len(itens), m)
+                    n_vars, n_cons = comparativo.tamanho_modelo(itens, m)
                     print(
                         f"\nI{n}_F{frentes}_S{semente}: {n} itens, "
                         f"{n_vars} variáveis, {n_cons} restrições, "
                         f"LB={lb}, UB(FFD)={ub}",
                         flush=True,
+                    )
+
+                    resultado_ffd = comparativo.resolver_ffd(itens)
+                    linhas.append(
+                        linha_resultado(
+                            n,
+                            frentes,
+                            semente,
+                            0,
+                            "FFD",
+                            resultado_ffd,
+                            itens,
+                            lb,
+                            ub,
+                            n_vars,
+                            n_cons,
+                            nome_base,
+                        )
                     )
 
                     for repeticao in range(1, args.repeticoes + 1):

@@ -1,116 +1,130 @@
-import math
 import time
-import pulp
-from data import df_filtrado
 
-# ---------------------------------------------------------
-# 1. PREPARAÇÃO DOS DADOS E PARÂMETROS
-# ---------------------------------------------------------
-NUM_FRENTES = 3           # Quantas unidades expostas lado a lado
-CAPACIDADE_GONDOLA = 400  # 4 prateleiras x 100 cm = 400 cm
+import pulp
+
+from data import df_filtrado
+from heuristica import (
+    CAPACIDADE_PRATELEIRA,
+    NUM_PRATELEIRAS,
+    empacotar_ffd,
+)
+
+NUM_FRENTES = 3
+TEMPO_LIMITE = 60
 
 itens = []
-for idx, row in df_filtrado.reset_index(drop=True).iterrows():
-    largura_total = row['Largura_cm'] * NUM_FRENTES
-    itens.append({
-        'id': row['Aisle ID'],
-        'nome': row['Product family'],
-        'categoria': row['Categoria'],
-        'largura': largura_total
-    })
+for _, row in df_filtrado.reset_index(drop=True).iterrows():
+    itens.append(
+        {
+            "id": int(row["Aisle ID"]),
+            "nome": str(row["Product family"]),
+            "categoria": str(row["Categoria"]),
+            "largura": float(row["Largura_cm"]) * NUM_FRENTES,
+        }
+    )
 
-n_itens = len(itens)
+for item in itens:
+    if item["largura"] > CAPACIDADE_PRATELEIRA:
+        raise ValueError(
+            f"Item {item['nome']!r} excede a prateleira "
+            f"de {CAPACIDADE_PRATELEIRA:.0f} cm."
+        )
 
-# Checagem: item maior que a gôndola deixa o modelo inviável
-for it in itens:
-    if it['largura'] > CAPACIDADE_GONDOLA:
-        raise ValueError(f"Item maior que a gôndola: {it}")
+# FFD constrói uma alocação válida e fornece um limite superior para o modelo.
+max_gondolas = len(empacotar_ffd(itens))
+G = range(max_gondolas)
+P = range(NUM_PRATELEIRAS)
+I = range(len(itens))
 
-# Limite superior de gôndolas (bem menor que n_itens)
-lb = math.ceil(sum(it['largura'] for it in itens) / CAPACIDADE_GONDOLA)
-max_gondolas = min(n_itens, 2 * lb + 1)
-
-print("Iniciando Otimização...")
-print(f"Total de itens a alocar: {n_itens}")
-print(f"Capacidade de cada gôndola: {CAPACIDADE_GONDOLA} cm")
-print(f"Limite inferior de gôndolas: {lb} | Máximo considerado: {max_gondolas}\n")
-
-# ---------------------------------------------------------
-# 2. CRIAÇÃO DO MODELO MATEMÁTICO (PuLP / MILP)
-# ---------------------------------------------------------
 prob = pulp.LpProblem("BinPacking_Gondolas", pulp.LpMinimize)
 
-# y[j] = 1 se a gôndola j é usada
-y = {j: pulp.LpVariable(f"y_{j}", cat="Binary") for j in range(max_gondolas)}
-# x[i, j] = 1 se o item i está na gôndola j
-x = {(i, j): pulp.LpVariable(f"x_{i}_{j}", cat="Binary")
-     for i in range(n_itens) for j in range(max_gondolas)}
-# t[j] = 1 se a gôndola j é de alimentos, 0 se é de limpeza
-t = {j: pulp.LpVariable(f"t_{j}", cat="Binary") for j in range(max_gondolas)}
+y = {j: pulp.LpVariable(f"y_{j}", cat="Binary") for j in G}
+x = {
+    (i, j, p): pulp.LpVariable(f"x_{i}_{j}_{p}", cat="Binary")
+    for i in I
+    for j in G
+    for p in P
+}
+t = {j: pulp.LpVariable(f"t_{j}", cat="Binary") for j in G}
 
-# (a) Função objetivo: minimizar o número de gôndolas
-prob += pulp.lpSum(y[j] for j in range(max_gondolas))
+prob += pulp.lpSum(y[j] for j in G)
 
-# (b) Cada item em exatamente 1 gôndola
-for i in range(n_itens):
-    prob += pulp.lpSum(x[i, j] for j in range(max_gondolas)) == 1
+# Cada família ocupa exatamente uma prateleira de uma única gôndola.
+for i in I:
+    prob += pulp.lpSum(x[i, j, p] for j in G for p in P) == 1
 
-# (c) Capacidade da gôndola
-for j in range(max_gondolas):
-    prob += (pulp.lpSum(itens[i]['largura'] * x[i, j] for i in range(n_itens))
-             <= CAPACIDADE_GONDOLA * y[j])
+# A capacidade é aplicada individualmente a cada prateleira.
+for j in G:
+    for p in P:
+        prob += (
+            pulp.lpSum(itens[i]["largura"] * x[i, j, p] for i in I)
+            <= CAPACIDADE_PRATELEIRA * y[j]
+        )
 
-# (d) Incompatibilidade sanitária (Alimento vs. Limpeza)
-alimentos_idx = [i for i in range(n_itens) if itens[i]['categoria'] == 'Alimento']
-limpeza_idx = [i for i in range(n_itens) if itens[i]['categoria'] == 'Limpeza']
+alimentos = [i for i in I if itens[i]["categoria"] == "Alimento"]
+limpeza = [i for i in I if itens[i]["categoria"] == "Limpeza"]
 
-for j in range(max_gondolas):
-    for i in alimentos_idx:
-        prob += x[i, j] <= t[j]
-    for i in limpeza_idx:
-        prob += x[i, j] <= 1 - t[j]
+# Higiene Pessoal pode compartilhar gôndola com qualquer uma das categorias.
+for j in G:
+    for i in alimentos:
+        prob += pulp.lpSum(x[i, j, p] for p in P) <= t[j]
+    for i in limpeza:
+        prob += pulp.lpSum(x[i, j, p] for p in P) <= 1 - t[j]
 
-# (e) Quebra de simetria: usa as gôndolas em ordem
 for j in range(max_gondolas - 1):
     prob += y[j] >= y[j + 1]
 
-# ---------------------------------------------------------
-# 3. RESOLUÇÃO E MENSURAÇÃO DE DESEMPENHO
-# ---------------------------------------------------------
-inicio = time.time()
-prob.solve(pulp.PULP_CBC_CMD(msg=False))
-fim = time.time()
-tempo_execucao = fim - inicio
+inicio = time.perf_counter()
+prob.solve(pulp.PULP_CBC_CMD(msg=False, timeLimit=TEMPO_LIMITE, threads=1))
+tempo_execucao = time.perf_counter() - inicio
 
-# ---------------------------------------------------------
-# 4. EXIBIÇÃO DOS RESULTADOS
-# ---------------------------------------------------------
 status = pulp.LpStatus[prob.status]
+solution_status = pulp.LpSolution[prob.sol_status]
+print("=" * 54)
+print("RESULTADOS DA OTIMIZAÇÃO")
+print("=" * 54)
+if prob.sol_status == pulp.LpSolutionOptimal:
+    status_resultado = "Ótima"
+elif prob.sol_status == pulp.LpSolutionIntegerFeasible:
+    status_resultado = "Factível (ótimo não provado)"
+else:
+    raise RuntimeError(
+        f"O CBC não encontrou solução utilizável: "
+        f"{status} / {solution_status}."
+    )
+print(f"Status da solução     : {status_resultado}")
+print(f"Status do solver      : {status} / {solution_status}")
 
-print("=" * 50)
-print("             RESULTADOS DA OTIMIZAÇÃO")
-print("=" * 50)
-print(f"Status da Solução     : {status}")
-if status != "Optimal":
-    print("Sem solução ótima. Tente aumentar max_gondolas.")
-    raise SystemExit(1)
+print(f"Famílias alocadas     : {len(itens)}")
+print(f"Estrutura da gôndola  : {NUM_PRATELEIRAS} x {CAPACIDADE_PRATELEIRA:.0f} cm")
+print(f"Gôndolas utilizadas   : {round(pulp.value(prob.objective))}")
+print(f"Tempo de processamento: {tempo_execucao:.4f} s")
+if prob.sol_status != pulp.LpSolutionOptimal:
+    print("O número de gôndolas é uma solução factível, não um ótimo certificado.")
+print("=" * 54)
 
-print(f"Gôndolas Utilizadas   : {round(pulp.value(prob.objective))}")
-print(f"Tempo de Processamento: {tempo_execucao:.4f} segundos")
-print("=" * 50)
+for numero, j in enumerate(G, start=1):
+    if pulp.value(y[j]) <= 0.5:
+        continue
 
-gondolas_usadas = 0
-for j in range(max_gondolas):
-    if pulp.value(y[j]) > 0.5:
-        itens_na_gondola = [itens[i] for i in range(n_itens)
-                            if pulp.value(x[i, j]) > 0.5]
-        if not itens_na_gondola:
-            continue
-        gondolas_usadas += 1
-        largura_ocupada = sum(item['largura'] for item in itens_na_gondola)
-        cat_gondola = itens_na_gondola[0]['categoria']
-
-        print(f"\nGôndola #{gondolas_usadas} [{cat_gondola}] - "
-              f"Ocupação: {largura_ocupada:.1f} / {CAPACIDADE_GONDOLA} cm")
-        for item in itens_na_gondola:
-            print(f"  - {item['nome']} (ID {item['id']}): {item['largura']:.1f} cm")
+    categorias = {
+        itens[i]["categoria"]
+        for i in I
+        for p in P
+        if pulp.value(x[i, j, p]) > 0.5
+    }
+    print(f"\nGôndola {numero} [{', '.join(sorted(categorias))}]")
+    for p in P:
+        itens_prateleira = [
+            itens[i] for i in I if pulp.value(x[i, j, p]) > 0.5
+        ]
+        ocupacao = sum(item["largura"] for item in itens_prateleira)
+        print(
+            f"  Prateleira {p + 1}: "
+            f"{ocupacao:.1f}/{CAPACIDADE_PRATELEIRA:.0f} cm"
+        )
+        for item in itens_prateleira:
+            print(
+                f"    - {item['nome']} ({item['categoria']}): "
+                f"{item['largura']:.1f} cm"
+            )
