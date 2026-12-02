@@ -1,7 +1,11 @@
+from pathlib import Path
+
 import pandas as pd
 
+BASE_DIR = Path(__file__).resolve().parent
+
 # 1. Carregar o CSV
-df = pd.read_csv('Product Information.csv')
+df = pd.read_csv(BASE_DIR / "Product Information.csv")
 
 # 2. Listas de palavras-chave para classificação
 palavras_limpeza = [

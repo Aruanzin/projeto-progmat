@@ -113,4 +113,4 @@ for j in range(max_gondolas):
         print(f"\nGôndola #{gondolas_usadas} [{cat_gondola}] - "
               f"Ocupação: {largura_ocupada:.1f} / {CAPACIDADE_GONDOLA} cm")
         for item in itens_na_gondola:
-            print(f"  └─ {item['nome']} (ID {item['id']}): {item['largura']:.1f} cm")
+            print(f"  - {item['nome']} (ID {item['id']}): {item['largura']:.1f} cm")

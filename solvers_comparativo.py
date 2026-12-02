@@ -202,6 +202,8 @@ def resolver_scip(itens, M):
     m.hideOutput()
     m.setParam("limits/time", float(TEMPO_LIMITE))
     m.setParam("limits/gap", 0.0)
+    m.setParam("parallel/minnthreads", 1)
+    m.setParam("parallel/maxnthreads", 1)
 
     y = {j: m.addVar(vtype="B", name=f"y_{j}") for j in J}
     t = {j: m.addVar(vtype="B", name=f"t_{j}") for j in J}        # 1 = gôndola de alimentos
@@ -287,7 +289,7 @@ def imprimir_alocacao(itens, alocacao):
         cat = itens[idxs[0]]["categoria"]
         print(f"\n  Gôndola #{k} [{cat}] - Ocupação: {ocup:.1f} / {CAPACIDADE_GONDOLA} cm")
         for i in idxs:
-            print(f"    └─ {itens[i]['nome']} (ID {itens[i]['id']}): {itens[i]['largura']:.1f} cm")
+            print(f"    - {itens[i]['nome']} (ID {itens[i]['id']}): {itens[i]['largura']:.1f} cm")
 
 
 def montar_linha(nome_inst, n, frentes, solver, res, itens, lb, ub):
@@ -318,9 +320,15 @@ def montar_linha(nome_inst, n, frentes, solver, res, itens, lb, ub):
 # ----------------------------------------------------------------
 def main():
     base = carregar_itens(df_filtrado)
-    env = gp.Env(empty=True)
-    env.setParam("OutputFlag", 0)
-    env.start()
+    try:
+        env = gp.Env(empty=True)
+        env.setParam("OutputFlag", 0)
+        env.start()
+        gurobi_disponivel = True
+    except gp.GurobiError as exc:
+        env = None
+        gurobi_disponivel = False
+        print(f"Gurobi indisponível: {exc}")
 
     linhas = []
     for n, frentes in INSTANCIAS:
@@ -338,7 +346,9 @@ def main():
               f"| {n_vars} vars, {n_cons} restrições ===", flush=True)
 
         # Gurobi
-        if n_vars > LIMITE_LICENCA_GUROBI or n_cons > LIMITE_LICENCA_GUROBI:
+        if not gurobi_disponivel:
+            res_g = resultado("Gurobi indisponível")
+        elif n_vars > LIMITE_LICENCA_GUROBI or n_cons > LIMITE_LICENCA_GUROBI:
             res_g = resultado("Excede licença Gurobi")
         else:
             print("  Gurobi...", flush=True)
@@ -365,6 +375,8 @@ def main():
     print(df.to_string(index=False))
     print("=" * 100)
     print(f"Resultados salvos em {ARQUIVO_CSV}; instâncias em ./{PASTA_INSTANCIAS}/")
+    if env is not None:
+        env.dispose()
 
 
 if __name__ == "__main__":
